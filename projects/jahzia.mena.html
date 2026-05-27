@@ -1,0 +1,555 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>نظام جاهزية مطابخ منى - لجنة التغذية</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <link href="https://fonts.googleapis.com/css2?family=Tajawal:wght@300;400;500;700;900&display=swap" rel="stylesheet">
+    <script src="https://unpkg.com/lucide@latest"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/PapaParse/5.3.2/papaparse.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/html2pdf.js/0.10.1/html2pdf.bundle.min.js"></script>
+    <style>
+        body { font-family: 'Tajawal', sans-serif; background-color: #f1f5f9; color: #1e293b; }
+        .progress-bar-container { position: relative; height: 12px; background: #e2e8f0; border-radius: 6px; overflow: hidden; }
+        .contractor-card { cursor: pointer; transition: all 0.3s ease; border-right: 5px solid transparent; background-color: #fff; }
+        .contractor-card:hover { transform: translateY(-2px); box-shadow: 0 10px 15px -3px rgba(0, 0, 0, 0.1); }
+        .contractor-card.inspected { border-right-color: #10b981; }
+        .contractor-card.pending { border-right-color: #cbd5e1; }
+        .contractor-card.stalled-border { border-right-color: #ef4444 !important; }
+        
+        .heatmap-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(48px, 1fr)); gap: 8px; }
+        .heatmap-cell {
+            aspect-ratio: 1 / 1; display: flex; align-items: center; justify-content: center;
+            font-size: 0.9rem; font-weight: 900; border-radius: 8px; cursor: pointer;
+            transition: all 0.2s cubic-bezier(0.4, 0, 0.2, 1); border: 1px solid rgba(0,0,0,0.05);
+            box-shadow: 0 1px 2px rgba(0,0,0,0.05);
+        }
+        .heatmap-cell:hover { transform: scale(1.15); z-index: 50; box-shadow: 0 10px 15px -3px rgba(0, 0, 0, 0.1); }
+        .heatmap-cell.pending { background-color: #e2e8f0; color: #94a3b8; }
+        .heatmap-cell.ready { background-color: #10b981; color: white; }
+        .heatmap-cell.warning { background-color: #f59e0b; color: white; }
+        .heatmap-cell.critical { background-color: #ef4444; color: white; }
+
+        #notificationDropdown.hidden, #detailsModal.hidden, #printPreviewArea { display: none; }
+        @media print {
+            body > * { display: none !important; }
+            #printPreviewArea { display: block !important; position: absolute; left: 0; top: 0; width: 100%; }
+            .report-page { width: 210mm; min-height: 297mm; padding: 15mm; margin: 0 auto; background: white !important; }
+            table { border-collapse: collapse; width: 100%; }
+            th, td { border: 1pt solid #064e3b !important; padding: 8pt !important; }
+        }
+        .toast-notification { animation: slideIn 0.4s ease-out forwards; }
+        @keyframes slideIn { from { transform: translateX(100%); opacity: 0; } to { transform: translateX(0); opacity: 1; } }
+        
+        @keyframes ring {
+            0% { transform: rotate(0); }
+            10% { transform: rotate(15deg); }
+            20% { transform: rotate(-15deg); }
+            30% { transform: rotate(10deg); }
+            40% { transform: rotate(-10deg); }
+            50% { transform: rotate(0); }
+            100% { transform: rotate(0); }
+        }
+        .bell-ring-active { animation: ring 1.5s infinite; color: #fbbf24 !important; }
+    </style>
+</head>
+<body class="min-h-screen font-bold">
+
+    <nav class="bg-green-900 text-white px-6 py-4 sticky top-0 z-50 shadow-lg border-b border-green-800">
+        <div class="max-w-7xl mx-auto flex flex-col md:flex-row justify-between items-center text-right font-black">
+            <div class="flex items-center gap-4 group">
+                <div class="bg-white p-2 rounded-lg text-green-900 shadow-sm transition-transform group-hover:rotate-12 font-black">
+                    <i data-lucide="shield-check" class="w-6 h-6"></i>
+                </div>
+                <div>
+                    <h1 class="text-xl font-black">نظام جاهزية مطابخ منى</h1>
+                    <p class="text-xs text-green-200 font-medium tracking-wide">لجنة التغذية | شركة ضيوف البيت</p>
+                </div>
+            </div>
+            
+            <div class="flex items-center gap-6 mt-4 md:mt-0 font-black">
+                <div class="relative">
+                    <button id="bellBtn" onclick="toggleNotifications()" class="p-2 hover:bg-green-800 rounded-full transition-all relative group">
+                        <i id="bellIcon" data-lucide="bell" class="w-6 h-6 text-white transition-colors"></i>
+                        <span id="notifBadge" class="hidden absolute top-1 right-1 w-3 h-3 bg-red-50 border-2 border-green-900 rounded-full animate-ping font-black"></span>
+                    </button>
+                    <div id="notificationDropdown" class="hidden absolute left-0 mt-2 w-80 bg-white rounded-2xl shadow-2xl border border-gray-100 overflow-hidden z-[60] text-right text-gray-800 font-black">
+                        <div class="p-4 bg-gray-50 border-b flex justify-between items-center">
+                            <span class="text-sm font-black flex items-center gap-2"><i data-lucide="inbox" class="w-4 h-4"></i> تنبيهات الميدان</span>
+                            <button onclick="clearNotifications()" class="text-[10px] text-blue-600 font-bold hover:underline">مسح الكل</button>
+                        </div>
+                        <div id="notifList" class="max-h-96 overflow-y-auto custom-scrollbar divide-y divide-gray-50 font-black text-gray-600">
+                            <div class="p-8 text-center text-gray-400 text-xs">لا توجد إشعارات حالياً</div>
+                        </div>
+                    </div>
+                </div>
+
+                <div id="syncStatus" class="flex items-center gap-3 bg-green-800 px-4 py-2 rounded-full border border-green-700 font-bold shadow-inner font-black">
+                    <span class="w-2 h-2 bg-blue-400 rounded-full animate-pulse"></span>
+                    <span id="syncStatusText" class="text-[10px] font-bold text-blue-100 uppercase">مزامنة حية...</span>
+                </div>
+            </div>
+        </div>
+    </nav>
+
+    <div id="toastContainer" class="fixed bottom-6 left-6 z-[100] flex flex-col gap-3 pointer-events-none font-bold"></div>
+
+    <main class="p-6 max-w-7xl mx-auto space-y-6 font-black">
+        <div class="grid grid-cols-2 md:grid-cols-4 gap-4 text-center font-black">
+            <div class="bg-white p-5 rounded-2xl shadow-sm border border-gray-100 flex flex-col items-center hover:border-green-500 transition-all group font-black">
+                <i data-lucide="trending-up" class="w-5 h-5 text-green-600 mb-1 group-hover:scale-110 transition-transform"></i>
+                <p class="text-gray-400 text-[10px] uppercase mb-1">متوسط الجاهزية</p>
+                <div class="text-3xl font-black text-green-700" id="avg-readiness">0%</div>
+            </div>
+            <div class="bg-white p-5 rounded-2xl shadow-sm border border-gray-100 flex flex-col items-center hover:border-blue-500 transition-all group font-black">
+                <i data-lucide="check-circle" class="w-5 h-5 text-blue-600 mb-1 group-hover:scale-110 transition-transform"></i>
+                <p class="text-gray-400 text-[10px] uppercase mb-1">تم فحصهم</p>
+                <div class="text-3xl font-black text-blue-600" id="inspected-count">0</div>
+            </div>
+            <div class="bg-white p-5 rounded-2xl shadow-sm border border-gray-100 flex flex-col items-center text-gray-300 font-black">
+                <i data-lucide="clock" class="w-5 h-5 mb-1"></i>
+                <p class="text-gray-400 text-[10px] uppercase mb-1">بانتظار الفحص</p>
+                <div class="text-3xl font-black" id="pending-count">0</div>
+            </div>
+            <div class="bg-white p-5 rounded-2xl shadow-sm border border-gray-100 flex flex-col items-center hover:border-red-500 transition-all group font-black text-red-600">
+                <i data-lucide="alert-octagon" class="w-5 h-5 text-red-600 mb-1 group-hover:scale-110 transition-transform"></i>
+                <p class="text-red-400 text-[10px] uppercase mb-1">حالات حرجة (< 50%)</p>
+                <div class="text-3xl font-black text-red-600" id="critical-count">0</div>
+            </div>
+        </div>
+
+        <!-- Heatmap Grid -->
+        <div class="bg-white rounded-3xl shadow-sm border border-gray-100 p-6 text-right font-black">
+            <div class="flex items-center justify-between mb-5">
+                <h2 class="font-black text-gray-800 flex items-center gap-2 text-sm font-black font-black"><i data-lucide="grid" class="w-5 h-5 text-green-700"></i> الخريطة الحرارية للمراكز</h2>
+                <div class="flex gap-4 text-[9px] font-black uppercase">
+                    <div class="flex items-center gap-1.5 font-black font-black font-black font-black"><span class="w-3.5 h-3.5 bg-green-500 rounded-md font-black"></span> جاهز (90%+)</div>
+                    <div class="flex items-center gap-1.5 font-black font-black font-black font-black"><span class="w-3.5 h-3.5 bg-amber-500 rounded-md font-black font-black font-black"></span> متوسط</div>
+                    <div class="flex items-center gap-1.5 font-black font-black font-black font-black font-black font-black"><span class="w-3.5 h-3.5 bg-red-500 rounded-md font-black font-black font-black"></span> حرج</div>
+                </div>
+            </div>
+            <div id="heatmapGrid" class="heatmap-grid font-black font-black font-black font-black font-black"></div>
+        </div>
+
+        <div class="grid grid-cols-1 lg:grid-cols-3 gap-6 text-right font-black font-black">
+            <div class="lg:col-span-2">
+                <div class="bg-white rounded-3xl shadow-sm border border-gray-100 overflow-hidden font-black">
+                    <div class="p-6 bg-gray-50 border-b flex flex-col sm:flex-row justify-between items-center gap-4 font-black">
+                        <h2 class="font-black text-gray-800 flex items-center gap-2 font-black font-black font-black font-black font-black font-black font-black font-black font-black font-black font-black font-black font-black font-black font-black font-black"><i data-lucide="list-checks" class="w-5 h-5 text-green-700 font-black font-black"></i> سجل الجاهزية المباشر</h2>
+                        <div class="relative w-full sm:w-64 font-black font-black">
+                            <i data-lucide="search" class="w-4 h-4 absolute right-3 top-2.5 text-gray-400 font-black"></i>
+                            <input type="text" id="searchInput" placeholder="بحث بالاسم أو المركز..." class="w-full pr-10 pl-4 py-2 text-sm border border-slate-200 rounded-xl focus:ring-2 focus:ring-green-500 outline-none transition-all font-bold font-black font-black">
+                        </div>
+                    </div>
+                    <div id="contractorsList" class="divide-y divide-gray-50 h-[600px] overflow-y-auto custom-scrollbar font-black font-black font-black font-black font-black"></div>
+                </div>
+            </div>
+
+            <div class="space-y-6">
+                <div class="bg-white p-6 rounded-3xl shadow-sm border border-gray-100 font-black font-black font-black font-black font-black">
+                    <h3 class="font-black text-gray-800 mb-4 text-xs flex items-center gap-2 font-black font-black font-black font-black font-black font-black font-black"><i data-lucide="filter" class="w-4 h-4 font-black font-black font-black font-black"></i> تصفية سريعة</h3>
+                    <div class="flex flex-col gap-2 font-medium font-black font-black font-black" id="filterContainer">
+                        <button onclick="setFilter('all')" class="filter-btn active flex justify-between items-center p-3.5 rounded-xl bg-gray-50 hover:bg-gray-100 transition shadow-sm border-r-4 border-gray-400 font-bold font-black font-black font-black font-black font-black">
+                            <span>عرض الكل</span>
+                            <span class="bg-gray-200 px-2 py-0.5 rounded-lg text-[10px] font-black font-black font-black font-black font-black font-black" id="badge-all">0</span>
+                        </button>
+                        <button onclick="setFilter('inspected')" class="filter-btn flex justify-between items-center p-3.5 rounded-xl bg-blue-50 text-blue-700 hover:bg-blue-100 transition shadow-sm border-r-4 border-blue-400 font-bold font-black font-black font-black">
+                            <span>تم فحصهم</span>
+                            <span id="badge-inspected" class="bg-blue-600 text-white px-2 py-0.5 rounded-lg text-[10px] font-black font-black font-black">0</span>
+                        </button>
+                        <button onclick="setFilter('stalled')" class="filter-btn flex justify-between items-center p-3.5 rounded-xl bg-red-50 text-red-700 hover:bg-red-100 transition shadow-sm border-r-4 border-red-500 font-bold font-black font-black font-black font-black">
+                            <span>المتعثرين (لا)</span>
+                            <span id="badge-stalled" class="bg-red-600 text-white px-2 py-0.5 rounded-lg text-[10px] font-black font-black font-black font-black font-black font-black">0</span>
+                        </button>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </main>
+
+    <!-- Detail Modal -->
+    <div id="detailsModal" class="fixed inset-0 z-[100] hidden items-center justify-center p-4 font-black font-black font-black font-black">
+        <div class="absolute inset-0 bg-slate-900/60 backdrop-blur-sm font-black font-black font-black font-black" onclick="closeModal()"></div>
+        <div class="relative w-full max-w-2xl bg-white rounded-[2rem] shadow-2xl overflow-hidden text-right font-black font-black font-black font-black">
+            <div id="modalHeader" class="bg-green-900 p-6 text-white flex justify-between items-start font-black font-black font-black font-black font-black">
+                <div class="flex items-center gap-4 text-right font-black font-black font-black font-black font-black">
+                    <div class="bg-white/20 p-3 rounded-2xl group"><i data-lucide="clipboard-check" class="w-8 h-8 text-white font-black group-hover:scale-110 transition-transform font-black font-black font-black"></i></div>
+                    <div>
+                        <h3 id="modalContractorName" class="text-lg font-black leading-tight font-black font-black font-black">اسم المتعهد</h3>
+                        <p id="modalCenterName" class="text-xs text-green-200 font-bold mb-1 font-black font-black">رقم المركز</p>
+                        <div id="modalShakhosContainer" class="flex flex-wrap gap-2 font-black font-black font-black"></div>
+                    </div>
+                </div>
+                <button onclick="closeModal()" class="hover:bg-white/10 p-2 rounded-full transition text-white font-black font-black font-black font-black"><i data-lucide="x" class="w-6 h-6 font-black font-black"></i></button>
+            </div>
+            
+            <div id="modalTabs" class="flex border-b text-center font-black bg-slate-50 font-black font-black font-black">
+                <button onclick="switchModalTab('stalled')" id="tab-stalled" class="flex-1 py-4 border-b-2 border-green-600 text-green-700 bg-white font-black font-black">البنود المتعثرة (لا)</button>
+                <button onclick="switchModalTab('all')" id="tab-all-items" class="flex-1 py-4 border-b-2 border-transparent text-slate-400 hover:bg-white transition-all font-black font-black">سجل التقييم الفني</button>
+            </div>
+
+            <div class="p-6 font-bold font-black font-black font-black font-black">
+                <div id="pendingMessage" class="hidden py-12 text-center flex flex-col items-center gap-4 font-black font-black font-black"><i data-lucide="clock" class="w-12 h-12 text-gray-300 animate-pulse font-black font-black font-black"></i><p class="text-gray-400 font-black font-black text-sm">بانتظار رفع التقرير الميداني لهذا المركز.</p></div>
+                <div id="inspectedDataContent" class="font-black font-black font-black font-black font-black">
+                    <div class="flex justify-between items-center mb-6 bg-slate-50 p-5 rounded-2xl border border-gray-100 font-black font-black font-black font-black">
+                        <div class="text-right font-black font-black font-black font-black"><p class="text-[10px] text-gray-400 uppercase mb-1 font-black font-black font-black">الجاهزية الكلية</p><div id="modalPercent" class="text-3xl font-black font-black font-black font-black font-black font-black">0%</div></div>
+                        <div class="text-left font-black font-black font-black font-black font-black font-black font-black"><p class="text-[10px] text-gray-400 uppercase mb-1 font-bold">النتيجة النهائية</p><div id="modalScore" class="text-2xl font-black text-gray-700 font-black font-black font-black font-black font-black">0 / 35</div></div>
+                    </div>
+                    <div id="stalledContent" class="space-y-2 font-black font-black font-black font-black">
+                        <div class="flex items-center justify-between mb-2">
+                             <h4 class="font-black text-red-600 text-xs font-black font-black font-black font-black font-black">المخالفات المسجلة</h4>
+                             <span id="stalledCountBadge" class="bg-red-500 text-white text-[9px] font-black px-2.5 py-0.5 rounded-full shadow-sm font-black font-black font-black font-black font-black font-black">0</span>
+                        </div>
+                        <div id="stalledItemsList" class="space-y-2 max-h-72 overflow-y-auto pr-2 custom-scrollbar font-black font-black font-black font-black font-black font-black font-black"></div>
+                    </div>
+                    <div id="allItemsContent" class="hidden space-y-2 font-black font-black font-black font-black"><div id="fullItemsList" class="space-y-2 max-h-72 overflow-y-auto pr-2 custom-scrollbar font-black font-black font-black font-black font-black font-black font-black font-black"></div></div>
+                </div>
+                <div class="grid grid-cols-2 gap-3 mt-8 font-black font-black font-black font-black font-black font-black font-black">
+                    <a id="liaisonContactBtn" href="#" target="_blank" class="flex items-center justify-center gap-2 bg-green-600 text-white py-3.5 rounded-2xl text-xs hover:bg-green-700 shadow-md transition font-black font-black font-black"><i data-lucide="message-circle" class="w-4 h-4 font-black font-black"></i><span id="liaisonNameDisplay">تواصل مباشر</span></a>
+                    <button onclick="prepareAndPrint()" class="flex items-center justify-center gap-2 bg-slate-800 text-white py-3.5 rounded-2xl text-xs hover:bg-slate-900 transition font-black font-black font-black font-black font-black font-black font-black font-black font-black font-black"><i data-lucide="printer" class="w-4 h-4 font-black font-black font-black"></i> تقرير الطباعة الرسمي</button>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Print Preview -->
+    <div id="printPreviewArea"><div class="report-page" id="reportContentArea"></div></div>
+
+    <script>
+        // Demo version - data anonymized for portfolio display
+        const baseCsvUrl = null; // External data source disabled in demo
+
+        const contractorsBase = [
+            { name: "شركة الذواقة الذهبية للأغذية", center: "مركز 5", shakhos: ["DM-101"], liaisonName: "أحمد محمد العامري", liaisonPhone: "966501112233" },
+            { name: "مؤسسة نخبة المذاق للإعاشة", center: "مركز 7", shakhos: ["DM-102"], liaisonName: "خالد عبدالله السلمي", liaisonPhone: "966502223344" },
+            { name: "شركة بستان الطعام لخدمات التغذية", center: "مركز 8", shakhos: ["DM-103"], liaisonName: "سعد فيصل القحطاني", liaisonPhone: "966503334455" },
+            { name: "مطابخ الواحة الذهبية", center: "مركز 20", shakhos: ["DM-104"], liaisonName: "محمد ناصر الزهراني", liaisonPhone: "966504445566" },
+            { name: "شركة ضيافة الكرام للوجبات", center: "مركز 21", shakhos: ["DM-105"], liaisonName: "عبدالعزيز الحربي", liaisonPhone: "966505556677" },
+            { name: "مؤسسة طعام الخير المتكاملة", center: "مركز 22", shakhos: ["DM-106"], liaisonName: "فهد مساعد الشمري", liaisonPhone: "966506667788" },
+            { name: "شركة المائدة الراقية لخدمات الإعاشة", center: "مركز 23", shakhos: ["DM-107"], liaisonName: "سلطان عواد العتيبي", liaisonPhone: "966507778899" },
+            { name: "مطابخ جودة الضيافة العصرية", center: "مركز 24", shakhos: ["DM-108"], liaisonName: "ماجد سعود الدوسري", liaisonPhone: "966508889900" },
+            { name: "شركة نسائم الزاد لخدمات الأطعمة", center: "مركز 25", shakhos: ["DM-109"], liaisonName: "بدر علي الغامدي", liaisonPhone: "966509990011" },
+            { name: "مؤسسة بهجة المذاق للوجبات", center: "مركز 26", shakhos: ["DM-110"], liaisonName: "تركي عبدالرحمن المالكي", liaisonPhone: "966501020304" },
+            { name: "شركة فخامة الطهي للإعاشة", center: "مركز 30", shakhos: ["DM-111"], liaisonName: "ياسر منصور البقمي", liaisonPhone: "966502030405" },
+            { name: "مطابخ سمو الضيافة المحدودة", center: "مركز 31", shakhos: ["DM-112"], liaisonName: "حسن إبراهيم الصاعدي", liaisonPhone: "966503040506" }
+        ];
+
+        let excelRows = []; let headerRow = []; let currentFilter = 'all'; let notifications = [];
+        let seenReportIds = new Set(); let selectedContractor = null; let selectedStalledItems = [];
+
+        // Demo: generate dummy inspection data locally instead of fetching from external sheet
+        function generateDummyHeader() {
+            return [
+                "اسم المتعهد", "الطابع الزمني", "اسم المراقب", "النتيجة الإجمالية",
+                "وجود لوحة تعريفية بالمركز", "نظافة المدخل الرئيسي", "توفر طفايات الحريق", "صلاحية طفايات الحريق",
+                "نظافة منطقة الطهي", "صلاحية مواقد الطهي", "عدد المواقد العاملة", "توفر أسطوانات الغاز الاحتياطية",
+                "صلاحية الثلاجات", "درجة حرارة الثلاجات مناسبة", "نظافة الثلاجات", "توفر طاولات تجهيز نظيفة",
+                "ارتداء العاملين للزي الموحد", "ارتداء الكمامات والقفازات", "وجود شهادات صحية للعاملين", "غسيل اليدين قبل العمل",
+                "نظافة أرضية المطبخ", "تصريف المياه يعمل بكفاءة", "نظافة الحوائط", "صلاحية الإضاءة",
+                "وجود تهوية كافية", "أجهزة شفط الدخان تعمل", "تخزين المواد الغذائية بشكل سليم", "فصل اللحوم عن باقي المواد",
+                "توفر مكان مغلق للنفايات", "تصريف النفايات بشكل دوري", "وجود مكافحة حشرات", "نظافة دورات المياه",
+                "توفر صابون ومناشف ورقية", "وجود محضر استلام الموقع", "مطابقة المخططات للتنفيذ", "اعتماد مراقب الجودة",
+                "صلاحية تواريخ المواد الخام", "تخزين الأرز في مكان مناسب", "تخزين الزيوت بعيداً عن الحرارة", "صلاحية الأواني المستخدمة",
+                "وجود ميزان حرارة للأطعمة", "اختبار الطعام قبل التقديم", "وجود سجل لحرارة الثلاجات", "وجود سجل لدرجة حرارة الطهي",
+                "نظام تتبع الوجبات", "توفر وجبات احتياطية", "خطة الطوارئ معتمدة", "تدريب العاملين على السلامة",
+                "وجود صندوق إسعافات أولية", "وجود مخرج طوارئ واضح", "إنارة الطوارئ تعمل", "أجهزة الإنذار المبكر",
+                "نظافة منطقة التقديم", "توفر أكياس تعبئة آمنة", "غلق العبوات بإحكام", "بطاقات تعريف على الوجبات",
+                "توفر بطاقة المواد المسببة للحساسية", "وقت التحضير ضمن المسموح", "وقت التقديم ضمن المسموح", "مراقبة الكميات المحضرة",
+                "توافق العدد مع المخطط", "وجود تقرير يومي للأداء", "اجتماع تنسيقي صباحي", "توثيق المخالفات",
+                "متابعة المعالجة", "تقييم العاملين الدوري"
+            ];
+        }
+
+        function generateDummyExcelRows() {
+            const rows = [];
+            const observers = ["عبدالله الشهري", "سامي القرني", "خالد العتيبي", "فيصل المطيري"];
+            contractorsBase.forEach((c, idx) => {
+                if (idx === 3 || idx === 9) {
+                    rows.push([c.name, "", "", "", ...Array(64).fill("")]);
+                    return;
+                }
+                const failCount = idx % 4 === 0 ? Math.floor(Math.random() * 10) + 8 : Math.floor(Math.random() * 4);
+                const score = 35 - failCount;
+                const row = [c.name, new Date().toLocaleString('ar-SA'), observers[idx % observers.length], String(score)];
+                for (let i = 4; i < 67; i++) {
+                    if (failCount > 0 && Math.random() < (failCount / 30)) {
+                        row.push("لا");
+                    } else {
+                        row.push("نعم");
+                    }
+                }
+                rows.push(row);
+            });
+            return rows;
+        }
+
+        async function fetchSheet() {
+            headerRow = generateDummyHeader();
+            excelRows = generateDummyExcelRows();
+            updateSyncStatus(true);
+            renderList();
+        }
+
+        function handleNewReport(rowData) {
+            // منطق الربط التسلسلي للصفوف
+            const contractor = findMatchedContractor(rowData);
+            const notif = { id: Date.now(), center: contractor.center, contractor: contractor.name, time: new Date().toLocaleTimeString('ar-SA'), read: false };
+            notifications.unshift(notif);
+            updateNotifUI();
+            showToast(notif);
+        }
+
+        function findMatchedContractor(row) {
+            // محاولة مطابقة الاسم في العمود A
+            const sheetName = String(row[0] || "").trim();
+            let match = contractorsBase.find(c => c.name.trim() === sheetName);
+            if (match) return match;
+
+            // محاولة مطابقة رقم المركز كخيار احتياطي
+            const rowText = row.join(" ");
+            match = contractorsBase.find(c => rowText.includes(c.center));
+            return match || { name: sheetName || "غير معروف", center: "مركز جديد" };
+        }
+
+        function updateNotifUI() {
+            const list = document.getElementById('notifList');
+            if (!list) return;
+            if (notifications.length === 0) { list.innerHTML = `<div class="p-8 text-center text-gray-400 text-xs font-black font-black">لا توجد إشعارات حالياً</div>`; return; }
+            list.innerHTML = notifications.map(n => `
+                <div class="notification-item p-4 border-b border-gray-50 ${n.read ? 'opacity-60' : 'bg-blue-50/20'}" onclick="markAsRead(${n.id})">
+                    <p class="text-xs text-gray-800 font-black mb-1 flex items-center gap-2 font-black font-black font-black font-black"><i data-lucide="bell-ring" class="w-3 h-3 text-blue-600"></i> تقرير جديد: <span class="text-blue-600">${n.center}</span></p>
+                    <p class="text-[10px] text-gray-500 font-medium">${n.contractor}</p>
+                    <span class="text-[9px] text-gray-400 mt-2 block font-black uppercase font-black font-black">${n.time}</span>
+                </div>
+            `).join('');
+            lucide.createIcons();
+        }
+
+        function showToast(n) {
+            const container = document.getElementById('toastContainer');
+            if (!container) return;
+            const toast = document.createElement('div');
+            toast.className = "toast-notification bg-green-900 text-white p-4 rounded-2xl shadow-2xl flex items-center gap-4 border border-green-700 pointer-events-auto min-w-[300px]";
+            toast.innerHTML = `<div class="bg-green-600 p-2 rounded-xl"><i data-lucide="bell" class="w-5 h-5 text-white"></i></div>
+                <div class="text-right font-black font-black font-black font-black font-black font-black"><p class="text-xs font-black">تنبيه: تقرير ميداني جديد</p><p class="text-[10px] text-white/70 font-bold font-black font-black">${n.center}: ${n.contractor}</p></div>`;
+            container.appendChild(toast); lucide.createIcons();
+            setTimeout(() => { toast.style.opacity = '0'; setTimeout(() => toast.remove(), 500); }, 5000);
+        }
+
+        function toggleNotifications() { 
+            const dropdown = document.getElementById('notificationDropdown');
+            if (dropdown) dropdown.classList.toggle('hidden'); 
+            const icon = document.getElementById('bellIcon');
+            if (icon) icon.classList.remove('bell-ring-active');
+            const badge = document.getElementById('notifBadge');
+            if (badge) badge.classList.add('hidden');
+        }
+
+        function clearNotifications() { notifications = []; updateNotifUI(); }
+        function markAsRead(id) { notifications = notifications.map(n => n.id === id ? {...n, read: true} : n); updateNotifUI(); }
+
+        function updateSyncStatus(success) {
+            const statusText = document.getElementById('syncStatusText');
+            if (success && statusText) statusText.innerText = "متصل: " + new Date().toLocaleTimeString('ar-SA');
+        }
+
+        function getResponseByIndex(idx) {
+            // الربط التسلسلي: الصف 2 (index 0 في excelRows) يتبع للمتعهد الأول
+            return excelRows[idx] || null;
+        }
+
+        function openDirectImage(urlStr, event) {
+            event.stopPropagation();
+            if (!urlStr) return;
+            const urls = urlStr.split(',').map(u => u.trim());
+            urls.forEach(u => { if (u.startsWith('http')) window.open(u, '_blank'); });
+        }
+
+        function renderList() {
+            const list = document.getElementById('contractorsList');
+            const heatmap = document.getElementById('heatmapGrid');
+            if (!list || !heatmap) return;
+
+            const searchInput = document.getElementById('searchInput');
+            const search = searchInput ? searchInput.value.toLowerCase() : "";
+            list.innerHTML = ''; heatmap.innerHTML = '';
+            let totals = { sum: 0, inspected: 0, pending: 0, criticalCount: 0, stalledCount: 0 };
+
+            contractorsBase.forEach((c, i) => {
+                const response = getResponseByIndex(i);
+                const isInspected = !!response;
+                let scoreRaw = isInspected ? parseFloat(response[3] || 0) : 0; 
+                let timestamp = isInspected ? response[1] : null;
+                
+                // التعديل المطلوب: القسمة على 35 بدلاً من 70
+                const score100 = parseFloat(((scoreRaw / 35) * 100).toFixed(1));
+                const hasNo = isInspected && response.join(" ").includes("لا");
+                const status = isInspected ? (score100 >= 90 ? 'ready' : (score100 >= 50 ? 'warning' : 'critical')) : 'pending';
+
+                if (isInspected) { totals.inspected++; totals.sum += score100; if (score100 < 50) totals.criticalCount++; if (hasNo) totals.stalledCount++; } else { totals.pending++; }
+
+                const cell = document.createElement('div');
+                cell.className = `heatmap-cell ${status}`;
+                cell.innerText = c.center.replace(/\D/g, '');
+                cell.onclick = () => openModal(c, response, score100, timestamp);
+                heatmap.appendChild(cell);
+
+                if (!c.name.toLowerCase().includes(search) && !c.center.toLowerCase().includes(search)) return;
+                if (currentFilter === 'inspected' && !isInspected) return;
+                if (currentFilter === 'pending' && isInspected) return;
+                if (currentFilter === 'stalled' && !hasNo) return;
+
+                const statusColor = isInspected ? (status === 'ready' ? 'bg-green-500' : (status === 'warning' ? 'bg-amber-500' : 'bg-red-500')) : 'bg-slate-200';
+                const textColor = isInspected ? (status === 'ready' ? 'text-green-700' : (status === 'warning' ? 'text-amber-700' : 'text-red-700')) : 'text-slate-400';
+
+                const row = document.createElement('div');
+                row.className = `contractor-card p-5 flex flex-col sm:flex-row items-center gap-4 border-b border-gray-50 font-bold font-black font-black ${isInspected ? 'inspected' : 'pending'} ${hasNo ? 'stalled-border' : ''}`;
+                row.onclick = () => openModal(c, response, score100, timestamp);
+                row.innerHTML = `<div class="flex-1 w-full text-right text-sm">
+                        <h4 class="font-black text-gray-800 mb-1.5 flex items-center gap-2 font-black font-black font-black font-black font-black font-black"><i data-lucide="building-2" class="w-4 h-4 text-green-700"></i> ${c.name}</h4>
+                        <div class="flex flex-wrap items-center gap-3 text-[9px] text-gray-400 uppercase font-black">
+                            <span class="flex items-center gap-1 font-black font-black font-black font-black"><i data-lucide="map-pin" class="w-3 h-3 text-green-700 font-bold"></i> ${c.center}</span>
+                            <span class="flex items-center gap-1 text-blue-600 bg-blue-50 px-2 py-0.5 rounded border border-blue-100 font-black font-black font-black font-black font-black font-black"><i data-lucide="tag" class="w-3 h-3 font-black"></i> شاخص: ${c.shakhos.join(", ")}</span>
+                            ${isInspected ? `<span class="flex items-center gap-1 opacity-70 font-black font-black font-black font-black"><i data-lucide="calendar" class="w-3 h-3 text-slate-400 font-black font-black"></i> ${timestamp}</span>` : ''}
+                        </div>
+                    </div>
+                    <div class="w-full sm:w-1/3">
+                        <div class="flex justify-between items-end mb-2">
+                            <span class="text-xs font-black ${textColor}">${isInspected ? score100 + '%' : '--'}</span>
+                            <span class="text-[9px] text-gray-400 font-black uppercase font-black font-black font-black">${isInspected ? 'الجاهزية' : 'لم يفحص'}</span>
+                        </div>
+                        <div class="progress-bar-container font-black font-black font-black font-black font-black font-black font-black font-black font-black font-black font-black"><div class="${statusColor} h-full transition-all duration-700 rounded-full font-black font-black font-black" style="width: ${isInspected ? score100 : 0}%"></div></div>
+                    </div>`;
+                list.appendChild(row);
+            });
+
+            document.getElementById('avg-readiness').innerText = (totals.inspected > 0 ? (totals.sum / totals.inspected).toFixed(0) : 0) + '%';
+            document.getElementById('inspected-count').innerText = totals.inspected;
+            document.getElementById('pending-count').innerText = totals.pending;
+            document.getElementById('critical-count').innerText = totals.criticalCount;
+            document.getElementById('badge-all').innerText = contractorsBase.length;
+            
+            const badgeInspected = document.querySelector('[onclick="setFilter(\'inspected\')"] span:last-child');
+            if(badgeInspected) badgeInspected.innerText = totals.inspected;
+            
+            document.getElementById('badge-stalled').innerText = totals.stalledCount;
+            const bPend = document.getElementById('badge-pending');
+            if(bPend) bPend.innerText = totals.pending;
+            lucide.createIcons();
+        }
+
+        function prepareAndPrint() {
+            if (!selectedContractor) return;
+            const area = document.getElementById('reportContentArea');
+            const itemsHtml = selectedStalledItems.length > 0 
+                ? selectedStalledItems.map((item, index) => `<tr><td style="text-align: center; font-weight: bold; border: 1pt solid #064e3b; padding: 8pt;">${index + 1}</td><td style="text-align: right; font-size: 14px; border: 1pt solid #064e3b; padding: 8pt;">${item.question}</td><td style="text-align: center; color: #ef4444; font-weight: 900; border: 1pt solid #064e3b; padding: 8pt;">لا</td></tr>`).join('')
+                : `<tr><td colspan="3" style="padding: 50px; text-align: center; color: #10b981; font-weight: bold; font-size: 18px; border: 1pt solid #064e3b;">المركز مستوفِ لكافة المعايير.</td></tr>`;
+
+            area.innerHTML = `<div style="padding: 10mm; border: 2px solid #064e3b; border-radius: 8px; min-height: 275mm; position: relative; background: white !important;">
+                <div style="display: flex; justify-content: space-between; align-items: center; border-bottom: 4px double #064e3b; padding-bottom: 15px; margin-bottom: 25px;">
+                    <div style="text-align: right;"><h1 style="color: #064e3b; font-size: 24px; margin: 0; font-weight: 900;">شركة ضيوف البيت لخدمات الحجاج</h1><h2 style="color: #166534; font-size: 18px; margin: 5px 0; font-weight: 700;">لجنة التغذية - تقرير حصر النواقص الميداني</h2></div>
+                    <div style="text-align: left; font-size: 11px; color: #1e293b;"><p>مركز الخدمة: ${selectedContractor.center}</p><p>تاريخ التقرير: ${new Date().toLocaleDateString('ar-SA')}</p></div>
+                </div>
+                <div style="background-color: #f8fafc !important; padding: 20px; border-radius: 8px; margin-bottom: 30px; border: 1px solid #cbd5e1;">
+                    <table style="width: 100%; font-size: 14px; border: none !important;">
+                        <tr style="border: none !important;"><td style="border: none !important; padding: 5px;"><strong>اسم المتعهد:</strong> ${selectedContractor.name}</td><td style="border: none !important; padding: 5px;"><strong>ضابط الاتصال:</strong> ${selectedContractor.liaisonName}</td></tr>
+                        <tr style="border: none !important;"><td style="border: none !important; padding: 5px;"><strong>رقم الشاخص:</strong> ${selectedContractor.shakhos.join(', ')}</td><td style="border: none !important; padding: 5px;"><strong>رقم الجوال:</strong> ${selectedContractor.liaisonPhone}</td></tr>
+                    </table>
+                </div>
+                <div><h3 style="font-size: 16px; color: #ef4444; border-right: 5px solid #ef4444; padding-right: 15px; margin-bottom: 15px; font-weight: 900;">قائمة النواقص المرصودة:</h3><table style="width: 100%; border-collapse: collapse; border: 1.5px solid #064e3b;">
+                <thead><tr style="background-color: #064e3b !important; color: #ffffff !important;"><th style="padding: 10px; width: 40px; border: 1pt solid #064e3b; color: white !important;">م</th><th style="padding: 10px; text-align: right; border: 1pt solid #064e3b; color: white !important;">البند الرقابي الفني</th><th style="padding: 10px; width: 60px; border: 1pt solid #064e3b; color: white !important;">الحالة</th></tr></thead>
+                <tbody>${itemsHtml}</tbody></table></div>
+                <div style="margin-top: 80px; display: flex; justify-content: space-around; font-weight: 900;"><div style="text-align: center; width: 220px;"><p style="margin-bottom: 60px; font-size: 14px;">توقيع مراقب الميدان</p><div style="border-bottom: 1px solid #000;"></div></div><div style="text-align: center; width: 220px;"><p style="margin-bottom: 60px; font-size: 14px;">اعتماد رئيس اللجنة</p><div style="border-bottom: 1px solid #000;"></div></div></div>
+            </div>`;
+            setTimeout(() => { window.print(); }, 500);
+        }
+
+        function openModal(contractor, response, score100, timestamp) {
+            selectedContractor = contractor;
+            document.getElementById('modalContractorName').innerText = contractor.name;
+            document.getElementById('modalCenterName').innerText = contractor.center;
+            const shakhosCont = document.getElementById('modalShakhosContainer');
+            shakhosCont.innerHTML = '';
+            contractor.shakhos.forEach(s => {
+                const b = document.createElement('span');
+                b.className = "bg-white/10 text-white px-2 py-0.5 rounded-lg text-[9px] font-black border border-white/20 flex items-center gap-1 font-black";
+                b.innerHTML = `<i data-lucide="hash" class="w-2.5 h-2.5 font-black"></i> ${s}`;
+                shakhosCont.appendChild(b);
+            });
+            const contactBtn = document.getElementById('liaisonContactBtn');
+            document.getElementById('liaisonNameDisplay').innerText = `تواصل مع ${contractor.liaisonName}`;
+            contactBtn.href = contractor.liaisonPhone ? `https://wa.me/${contractor.liaisonPhone}` : "#";
+            
+            const dataCont = document.getElementById('inspectedDataContent');
+            const pendingMsg = document.getElementById('pendingMessage');
+            const tabs = document.getElementById('modalTabs');
+
+            if (response) {
+                dataCont.classList.remove('hidden'); pendingMsg.classList.add('hidden'); tabs.classList.remove('hidden');
+                document.getElementById('modalPercent').innerText = score100 + '%';
+                // إظهار الدرجة من 35
+                const rawScoreVal = parseFloat(response[3] || 0);
+                document.getElementById('modalScore').innerText = rawScoreVal + ' / 35';
+                const colorClass = score100 >= 90 ? 'text-green-600' : (score100 >= 50 ? 'text-amber-500' : 'text-red-600');
+                document.getElementById('modalPercent').className = `text-4xl font-black ${colorClass}`;
+                const stalledList = document.getElementById('stalledItemsList');
+                const fullList = document.getElementById('fullItemsList');
+                stalledList.innerHTML = ''; fullList.innerHTML = ''; selectedStalledItems = [];
+
+                for(let idx = 1; idx < headerRow.length; idx++) {
+                    const question = headerRow[idx] || `بند ${idx}`;
+                    const val = String(response[idx] || "").trim();
+                    if (question.includes("اسم المراقب") || question.includes("رقم الشاخص") || question.includes("مركز الخدمة") || question.includes("الطابع الزمني") || question.toLowerCase().includes("timestamp") || idx === 2 || idx === 3 || val === "" || question.toLowerCase().includes("ارفاق صورة")) continue;
+
+                    let imageUrl = null;
+                    if (headerRow[idx+1] && headerRow[idx+1].includes("ارفاق صورة") && String(response[idx+1] || "").startsWith("http")) imageUrl = response[idx+1];
+
+                    const isNo = val === "لا"; const isYes = val === "نعم"; const isDescriptive = !isNo && !isYes;
+                    const row = document.createElement('div');
+                    row.className = `flex flex-col p-4 rounded-2xl border transition-all ${isYes ? 'bg-green-50/40 border-green-100 font-black' : (isNo ? 'bg-red-50/40 border-red-100 shadow-sm font-black' : 'bg-slate-50/50 border-slate-100 font-black font-black')}`;
+                    row.innerHTML = `<div class="flex justify-between items-start gap-4 text-right font-black font-black"><div class="flex-1 font-black font-black font-black font-black"><p class="${isNo ? 'text-red-800' : (isYes ? 'text-green-800' : 'text-slate-700')} font-black text-xs font-black font-black font-black font-black font-black font-black font-black">${question}</p>${isDescriptive ? `<p class="mt-2 text-slate-500 bg-white/70 p-2.5 rounded-xl border border-dashed text-[10px] font-bold leading-relaxed font-black font-black font-black font-black font-black font-black font-black font-black font-black font-black">${val}</p>` : ''}</div><div class="flex items-center gap-2 font-black font-black font-black font-black font-black font-black font-black font-black">${imageUrl ? `<button onclick="openDirectImage('${imageUrl}', event)" class="p-2 bg-blue-600 text-white rounded-xl hover:bg-blue-700 transition-all shadow-md font-black text-[9px] uppercase font-black font-black">صورة</button>` : ''}${!isDescriptive ? `<i data-lucide="${isYes ? 'check-circle' : 'alert-circle'}" class="w-5 h-5 ${isYes ? 'text-green-500' : 'text-red-500'} font-black font-black font-black font-black font-black font-black"></i>` : ''}</div></div>`;
+                    fullList.appendChild(row);
+                    if (isNo) { selectedStalledItems.push({ question: question }); const stalled = document.createElement('div'); stalled.className = 'p-4 bg-red-50/60 text-red-700 rounded-2xl border border-red-100 font-black font-black font-black font-black font-black font-black font-black font-black'; stalled.innerHTML = `<div class="flex justify-between items-center text-right font-black font-black font-black font-black font-black font-black font-black font-black font-black font-black font-black font-black font-black"><span class="flex items-center gap-3 text-xs leading-snug font-black font-black font-black font-black font-black font-black font-black font-black font-black font-black font-black font-black font-black font-black font-black font-black"><i data-lucide="alert-octagon" class="w-5 h-5 text-red-600 font-black font-black font-black font-black font-black font-black font-black"></i> ${question}</span></div>`; stalledList.appendChild(stalled); }
+                }
+                document.getElementById('stalledCountBadge').innerText = selectedStalledItems.length;
+                if (selectedStalledItems.length === 0) stalledList.innerHTML = `<div class="py-12 text-center bg-slate-50 rounded-3xl text-green-600 text-sm font-black border-2 border-dashed border-green-200">المركز مستوفِ تماماً</div>`;
+            } else { dataCont.classList.add('hidden'); pendingMsg.classList.remove('hidden'); tabs.classList.add('hidden'); }
+            document.getElementById('detailsModal').classList.remove('hidden'); lucide.createIcons();
+        }
+
+        function setFilter(type) { 
+            currentFilter = type; 
+            document.querySelectorAll('.filter-btn').forEach(btn => { 
+                btn.classList.remove('active'); 
+                if (btn.getAttribute('onclick').includes(type)) btn.classList.add('active'); 
+            }); 
+            renderList(); 
+        }
+
+        function switchModalTab(tab) {
+            const sB = document.getElementById('tab-stalled'); const aB = document.getElementById('tab-all-items');
+            const sC = document.getElementById('stalledContent'); const aC = document.getElementById('allItemsContent');
+            if (tab === 'stalled') { sB.className = "flex-1 py-4 border-b-2 border-green-600 text-green-700 bg-white transition-all font-black font-black font-black"; aB.className = "flex-1 py-4 border-b-2 border-transparent text-slate-400 hover:bg-white transition-all font-black font-black font-black font-black"; sC.classList.remove('hidden'); aC.classList.add('hidden'); }
+            else { sB.className = "flex-1 py-4 border-b-2 border-green-600 text-green-700 bg-white transition-all font-black font-black font-black font-black"; aB.className = "flex-1 py-4 border-b-2 border-transparent text-slate-400 hover:bg-white transition-all font-black font-black font-black font-black"; aC.classList.remove('hidden'); sC.classList.add('hidden'); }
+            lucide.createIcons();
+        }
+
+        function closeModal() { document.getElementById('detailsModal').classList.add('hidden'); }
+        
+        window.onload = () => { 
+            fetchSheet(); 
+            const searchInput = document.getElementById('searchInput');
+            if (searchInput) searchInput.addEventListener('input', renderList);
+        };
+    </script>
+<script>
+document.addEventListener('DOMContentLoaded', () => {
+    const banner = document.createElement('div');
+    banner.style.cssText = 'background:linear-gradient(90deg,#f59e0b,#f5b942);color:#1f2937;text-align:center;padding:10px 16px;font-family:Cairo,sans-serif;font-size:12px;font-weight:800;direction:rtl;position:relative;z-index:10000;border-bottom:1px solid rgba(0,0,0,0.1);box-shadow:0 2px 8px rgba(0,0,0,0.08);';
+    banner.innerHTML = '<span style="font-weight:900;">نسخة عرض توضيحي للمعرض الشخصي</span> · جميع الأسماء والأرقام والبيانات المعروضة افتراضية بالكامل ولا تمت بصلة لأي جهة حقيقية، وتم استبدالها للحفاظ على سرية المشروع الأصلي · <a href="../index.html" style="color:#1f2937;text-decoration:underline;font-weight:900;">العودة للمعرض</a>';
+    document.body.insertBefore(banner, document.body.firstChild);
+});
+</script>
+</body>
+</html>
